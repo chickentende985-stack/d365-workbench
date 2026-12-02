@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.4.0';
+  const VERSION = '2.5.0';
   const ORDER = 'mcs_consultationorder';
   const ORDERS = 'mcs_consultationorders';
   const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -1292,30 +1292,66 @@
     const postcode = (t.match(/\b[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}\b/) || [])[0] || '';
     return { date: `${y}-${pad(m)}-${pad(d)}${time ? ` ${pad(time[1])}:${time[2]}` : ''}`, place: [postcode, place].filter(Boolean).join(' '), text: t.replace(/\s+/g, ' ').slice(0, 200) };
   }
-  async function photoForOcr(file) {
-    const bmp = await createImageBitmap(await download(file.FileUrl, '照片'));
-    const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
-    const c = document.createElement('canvas');
-    c.width = Math.round(bmp.width * k);
-    c.height = Math.round(bmp.height * k);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
+  // 照片上的日期水印一般很小，还常是红字 / 白字压在花花绿绿的背景上，整张图直接读经常读不出来。
+  // 所以一张照片做几个版本一起读：整张；下面 35% 和上面 30% 放大到 2000 宽；再把这两条里“像水印的颜色”
+  // （红字、橙黄字、白字）挑出来变成白底黑字。
+  function canvasB64(c) {
+    return c.toDataURL('image/jpeg', 0.92).slice('data:image/jpeg;base64,'.length);
   }
-  // 返回 {date, place, text}：有时间地点；false：没有；null：这台电脑读不了照片上的字
-  // 先看整机远照，再看铭牌（工时照不看：仪表屏幕上本来就有日期时间，会误判）
+  function inkMask(ctx2d, w, h) {
+    const img = ctx2d.getImageData(0, 0, w, h);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i]; const g = d[i + 1]; const b = d[i + 2];
+      const red = r > 140 && r - g > 60 && r - b > 60;
+      const orange = r > 180 && g > 110 && b < 100 && r - b > 110;
+      const white = Math.min(r, g, b) > 205 && Math.max(r, g, b) - Math.min(r, g, b) < 40;
+      const v = red || orange || white ? 0 : 255;
+      d[i] = v; d[i + 1] = v; d[i + 2] = v;
+    }
+    ctx2d.putImageData(img, 0, 0);
+  }
+  async function photoVariants(file) {
+    const bmp = await createImageBitmap(await download(file.FileUrl, '照片'));
+    const out = [];
+    const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+    const full = document.createElement('canvas');
+    full.width = Math.round(bmp.width * k);
+    full.height = Math.round(bmp.height * k);
+    full.getContext('2d').drawImage(bmp, 0, 0, full.width, full.height);
+    out.push(canvasB64(full));
+    for (const [y0, y1] of [[0.65, 1], [0, 0.3]]) {
+      const sy = Math.round(bmp.height * y0);
+      const sh = Math.round(bmp.height * (y1 - y0));
+      const scale = 2000 / bmp.width;
+      const c = document.createElement('canvas');
+      c.width = 2000;
+      c.height = Math.round(sh * scale);
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(bmp, 0, sy, bmp.width, sh, 0, 0, c.width, c.height);
+      out.push(canvasB64(c));
+      inkMask(g, c.width, c.height);
+      out.push(canvasB64(c));
+    }
+    return out;
+  }
+  // 返回 {date, place, text}：认出了日期；false：没有；null：这台电脑读不了照片上的字
+  // 看整机远照、铭牌、其他照片（工时照不看：仪表屏幕上本来就有日期时间，会误判）。有完整日期（年月日）就算。
   async function findStamp(set) {
     if (typeof window.wbPhotoText !== 'function') return null;
-    for (const [file, needTime] of [[set.far, false], [set.nameplate, true]]) {
+    const seen = [];
+    for (const file of [set.far, set.nameplate, set.other]) {
       if (!file) continue;
-      const res = await window.wbPhotoText([await photoForOcr(file)]);
+      const res = await window.wbPhotoText(await photoVariants(file));
       if (!res) return null;
-      const found = parseStamp(res[0]?.text, needTime);
-      if (found) return found;
+      for (const r of res) {
+        const found = parseStamp(r?.text, false);
+        if (found) return found;
+        if (r?.text) seen.push(r.text.replace(/\s+/g, ' ').trim());
+      }
     }
+    set.ocrSeen = seen.filter(Boolean).join(' | ').slice(0, 160);
     return false;
   }
 
@@ -1339,7 +1375,7 @@
         .sort((x, y) => String(y.CreateTime || '').localeCompare(String(x.CreateTime || '')))[0];
       const set = ['001', '002', '003'].map(newest);
       if (set.some((f) => !f)) continue;
-      sets.push({ o, nameplate: set[0], far: set[1], when: set.map((f) => String(f.CreateTime || '')).sort()[0] });
+      sets.push({ o, nameplate: set[0], far: set[1], other: newest('011'), when: set.map((f) => String(f.CreateTime || '')).sort()[0] });
     }
     sets.sort((x, y) => y.when.localeCompare(x.when));
     // 从最新的开始挑：
@@ -1367,15 +1403,16 @@
       }
       if (!stamp) {
         noStamp.push(`${orderLabel(set.o)} ${set.o.mcs_name}`);
+        ctx.log(`${orderLabel(set.o)} ${set.o.mcs_name} 照片上读到的字：${set.ocrSeen || '（什么都没读出来）'}`);
         continue;
       }
       set.stamp = stamp;
       best = set;
     }
-    if (noStamp.length) ctx.log(`这些单的照片上认不出时间地点，不用：${noStamp.join('、')}`);
+    if (noStamp.length) ctx.log(`这些单的照片上认不出日期，不用：${noStamp.join('、')}`);
     if (!best) {
       if (!all.length) throw new Skip('这台机没有别的订单，拿不到照片，不做');
-      if (noStamp.length) throw new Skip(`这台机的订单照片上都认不出时间地点（看了 ${noStamp.join('、')}），没做；要补拍，或者手动挑照片`);
+      if (noStamp.length) throw new Skip(`这台机的订单照片上都认不出日期（看了 ${noStamp.join('、')}），没做；要补拍，或者手动挑照片`);
       throw new Error(`这台机的订单（${candidates.map((o) => o.mcs_name).join('、') || '无'}）里都没有齐全的铭牌 / 远照 / 工时照`);
     }
     const o = best.o;

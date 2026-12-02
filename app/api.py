@@ -58,6 +58,11 @@ class Api:
         finally:
             self._login_lock.release()
 
+    def photo_text(self, items):
+        """读照片上的字（排查用）：items 是 base64 图片列表。"""
+        from . import ocr
+        return ocr.read_texts_b64(items)
+
     def d365_logout(self):
         if self._app.ops.running():
             raise RuntimeError('有任务正在执行，先在“执行进度”里点暂停，再退出')
