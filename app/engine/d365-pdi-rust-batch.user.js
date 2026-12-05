@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         D365 PDI/防锈批量建单与附件上传
 // @namespace    local.sany.d365.batch
-// @version      0.11.0
+// @version      0.11.1
 // @description  按机号打开已有 PDI/防锈订单，自动上传附件、现场完工并提交审核；服务转移模式可创建 PDI；防锈派单模式可把卡在 Created 的防锈单派给指定人员；交机模式可新建或继续完成交机单；设备变更模式可粘贴机号批量新建并提交设备变更单。
 // @author       Local
 // @updateURL    https://gist.githubusercontent.com/chickentende985-stack/34a655254f34696ae299d67386621d95/raw/d365-pdi-rust-batch.user.js
@@ -22,7 +22,7 @@
   const APP_ID = 'd365-pdi-rust-batch';
   // 面板显示的版本号：优先读取脚本管理器提供的 GM_info，取不到时使用此常量。
   // 升级 @version 时同步修改此常量，publish.sh 会检查两者一致。
-  const SCRIPT_VERSION_FALLBACK = '0.11.0';
+  const SCRIPT_VERSION_FALLBACK = '0.11.1';
   const SCRIPT_VERSION = (() => {
     try {
       return typeof GM_info !== 'undefined' && GM_info?.script?.version
@@ -999,9 +999,11 @@
     const existing = run.orderKind === 'rust'
       ? null
       : await findExistingOrder(equipmentId, orderTypeValue, model, typeFilter);
-    // 全流程里已经现场完工/提交审核/已完成的单直接跳过。
-    if (run.chainMode && existing && isRustMonthFinished(existing, model)) {
-      return { skipReason: `${run.pdiDealer ? '经销商 PDI' : '到港 PDI'} 已是 ${rustSkipStatus(existing, model) || '现场完工/提交审核/已完成'}` };
+    // 已经现场完工 / 提交审核 / 审批中 / 已完成的单直接跳过，不再打开（以前只有全流程会判断，单做 PDI 时会把做完的单又打开一遍）。
+    // 只有转移模式勾了“始终新建订单”才不管已有的单。
+    if (existing && isRustMonthFinished(existing, model) && !(isTransferMode(run) && run.forceCreateNew)) {
+      const label = run.pdiDealer ? '经销商 PDI' : (run.orderKind === 'pdi' ? 'PDI' : (kindLabel(run) || config.label));
+      return { skipReason: `${label} 已是 ${rustSkipStatus(existing, model) || '现场完工/提交审核/已完成'}，不用再做` };
     }
     if (run.chainMode && run.pdiDealer && existing) {
       await assignDealerPdiToSelf(existing[model.orderEntity.PrimaryIdAttribute], null, item.machineNo);
