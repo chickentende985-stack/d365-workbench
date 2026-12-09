@@ -333,6 +333,7 @@
         ecDealerMain: $('qEcDealerMain').value.trim(), ecDealer: $('qEcDealer').value.trim(), ecType: $('qEcType').value,
         ecWarrantyValue: $('qEcWarrantyValue').value.trim(), ecWarrantyMonth: $('qEcWarrantyMonth').value.trim(),
         ecWhitelist: $('qEcWhitelist').value, ecLarge: $('qEcLarge').value,
+        ecContact: $('qEcContact').value.trim(), ecContactPhone: $('qEcContactPhone').value.trim(),
       });
       for (const [id, key] of [['qEcEngineer', 'ecEngineer'], ['qEcManager', 'ecManager'], ['qEcRemark', 'ecRemark']]) {
         const v = $(id).value.trim();

@@ -437,7 +437,7 @@ function createLogic(transport) {
           fields: { handoverDate: r.handoverDate || '' }, lines: [],
         });
       } else if (r.funcKey === 'equipment-change|pdi') {
-        const s = [r.dealerMain, r.dealer, r.engineer, r.manager, r.remark, r.equipmentTypeCode, r.warrantyValue, r.warrantyMonth, r.whitelist, r.largeCustomer];
+        const s = [r.dealerMain, r.dealer, r.engineer, r.manager, r.remark, r.equipmentTypeCode, r.warrantyValue, r.warrantyMonth, r.whitelist, r.largeCustomer, r.contact, r.contactPhone];
         key = `${r.funcKey}|${JSON.stringify(s)}`;
         make = () => {
           // “不填不改”的项要明确清空；“不填用默认”的项（工程师、经理、备注）不送，保留面板里的默认值
@@ -445,6 +445,7 @@ function createLogic(transport) {
             ecDealerMain: r.dealerMain || '', ecDealer: r.dealer || '', ecType: r.equipmentTypeCode || '',
             ecWarrantyValue: r.warrantyValue || '', ecWarrantyMonth: r.warrantyMonth || '',
             ecWhitelist: r.whitelist || '', ecLarge: r.largeCustomer || '',
+            ecContact: r.contact || '', ecContactPhone: r.contactPhone || '',
           };
           if (r.engineer) fields.ecEngineer = r.engineer;
           if (r.manager) fields.ecManager = r.manager;

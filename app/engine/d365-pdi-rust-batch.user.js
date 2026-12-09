@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         D365 PDI/防锈批量建单与附件上传
 // @namespace    local.sany.d365.batch
-// @version      0.11.1
+// @version      0.11.2
 // @description  按机号打开已有 PDI/防锈订单，自动上传附件、现场完工并提交审核；服务转移模式可创建 PDI；防锈派单模式可把卡在 Created 的防锈单派给指定人员；交机模式可新建或继续完成交机单；设备变更模式可粘贴机号批量新建并提交设备变更单。
 // @author       Local
 // @updateURL    https://gist.githubusercontent.com/chickentende985-stack/34a655254f34696ae299d67386621d95/raw/d365-pdi-rust-batch.user.js
@@ -22,7 +22,7 @@
   const APP_ID = 'd365-pdi-rust-batch';
   // 面板显示的版本号：优先读取脚本管理器提供的 GM_info，取不到时使用此常量。
   // 升级 @version 时同步修改此常量，publish.sh 会检查两者一致。
-  const SCRIPT_VERSION_FALLBACK = '0.11.1';
+  const SCRIPT_VERSION_FALLBACK = '0.11.2';
   const SCRIPT_VERSION = (() => {
     try {
       return typeof GM_info !== 'undefined' && GM_info?.script?.version
@@ -1371,10 +1371,10 @@
   const EC_STATUS_NEW = 10;
   const EC_STATUS_SUBMITTED = 20;
   const EC_CONFIG_KEY = `${APP_ID}:equipment-change-config:v1`;
-  const EC_FIELDS = ['ecDealer', 'ecDealerMain', 'ecEngineer', 'ecManager', 'ecHours', 'ecRemark', 'ecUsage', 'ecAddress', 'ecModel', 'ecType', 'ecWarrantyValue', 'ecWarrantyMonth', 'ecWhitelist', 'ecLarge'];
+  const EC_FIELDS = ['ecDealer', 'ecDealerMain', 'ecEngineer', 'ecManager', 'ecHours', 'ecRemark', 'ecUsage', 'ecAddress', 'ecModel', 'ecType', 'ecWarrantyValue', 'ecWarrantyMonth', 'ecWhitelist', 'ecLarge', 'ecContact', 'ecContactPhone'];
   const EC_DEFAULTS = {
     ecDealer: 'C&O TRACTORS LTD', ecDealerMain: '', ecEngineer: '', ecManager: '', ecHours: '1', ecRemark: '',
-    ecUsage: 'Usable', ecAddress: 'uk', ecModel: 'sy', ecType: '', ecWarrantyValue: '', ecWarrantyMonth: '', ecWhitelist: '', ecLarge: '',
+    ecUsage: 'Usable', ecAddress: 'uk', ecModel: 'sy', ecType: '', ecWarrantyValue: '', ecWarrantyMonth: '', ecWhitelist: '', ecLarge: '', ecContact: '', ecContactPhone: '',
   };
   // 是 / 否 字段（Whitelist Customer、Large Customer）：选了就改成这个，不选就不改
   const EC_FLAGS = [
@@ -1514,6 +1514,8 @@
       usage: String(config.ecUsage || '').trim(),
       address: String(config.ecAddress || '').trim(),
       model: String(config.ecModel || '').trim(),
+      contact: String(config.ecContact || '').trim(),
+      contactPhone: String(config.ecContactPhone || '').trim(),
       equipmentType: config.ecType ? Number(config.ecType) : null,
       warrantyValue,
       warrantyMonth,
@@ -1599,6 +1601,26 @@
     return settings?.mainDealer === undefined ? (settings?.dealer || null) : settings.mainDealer;
   }
 
+  // 设备变更单上 Equipment Contact 和电话是必填：表单上空着时，先用面板里填的；没填就自动从设备档案 / 客户以前的订单 / 客户联系人里找。
+  async function ensureEcContact(page, settings, item, panel) {
+    const empty = (field) => !hasFieldValue(page.getAttribute(field)?.getValue?.());
+    if (!empty('mcs_equipmentcontact1') && !empty('mcs_equipmentcontacttel')) return;
+    if (item.ecContact?.name && item.ecContact?.phone) return;
+    let found = null;
+    if (settings.contact && settings.contactPhone) {
+      found = { name: settings.contact, phone: settings.contactPhone, source: '面板里填的' };
+    } else {
+      found = await findCustomerContact({ _mcs_equipment_value: item.ecEquipmentId }, '00000000-0000-0000-0000-000000000000').catch(() => null);
+      if (found && settings.contact) found.name = settings.contact;
+      if (found && settings.contactPhone) found.phone = settings.contactPhone;
+    }
+    if (!found) {
+      throw new Error('Equipment Contact / Equipment Contact Phone 是必填，设备档案和客户那里都没找到联系人；请在“设备变更”面板里填上联系人和电话再继续');
+    }
+    item.ecContact = { name: found.name, phone: found.phone };
+    panel.log(`${item.machineNo}：联系人用${found.source}的 ${found.name} / ${found.phone}`);
+  }
+
   function fillEcForm(page, settings, item) {
     const changed = [];
     const hours = Number.isFinite(item.ecHours) ? item.ecHours : settings.hours;
@@ -1613,6 +1635,9 @@
     if (settings.usage && setFormOption(page, 'mcs_equipmentusagestatus', settings.usage, { onlyIfEmpty: true })) changed.push(`Equipment Usage Status = ${settings.usage}`);
     if (settings.address && setFormValue(page, 'mcs_equipmentaddress', settings.address, { onlyIfEmpty: true })) changed.push(`Equipment Address = ${settings.address}`);
     if (settings.model && setFormValue(page, 'mcs_modelmachinetype', settings.model, { onlyIfEmpty: true })) changed.push(`Model (Machine Type) = ${settings.model}`);
+    // Equipment Contact / 电话（现在是必填）：表单上空着才填，用 ensureEcContact 找好的
+    if (item.ecContact?.name && setFormValue(page, 'mcs_equipmentcontact1', item.ecContact.name, { onlyIfEmpty: true })) changed.push(`Equipment Contact = ${item.ecContact.name}`);
+    if (item.ecContact?.phone && setFormValue(page, 'mcs_equipmentcontacttel', item.ecContact.phone, { onlyIfEmpty: true })) changed.push(`Equipment Contact Phone = ${item.ecContact.phone}`);
     if (settings.equipmentType) {
       // 这个字段可能是只读显示，强制随保存一起提交。
       try { page.getAttribute('mcs_equipmenttype')?.setSubmitMode?.('always'); } catch { /* 忽略 */ }
@@ -1769,6 +1794,7 @@
         panel.log(`${item.machineNo}：新建设备变更单，选择设备并保存…`);
         setFormLookup(page, 'mcs_equipment', { id: item.ecEquipmentId, name: equipment.mcs_name, entityType: 'mcs_equipment' });
         await sleep(3000);
+        await ensureEcContact(page, settings, item, panel);
         fillEcForm(page, settings, item);
         await sleep(1000);
         await saveEcForm(page, '新建的设备变更单');
@@ -1797,6 +1823,7 @@
     }
 
     panel.log(`${item.machineNo}：填写 Service Dealer、Responsible Service Engineer、Service Manager、工时和必填项…`);
+    await ensureEcContact(page, settings, item, panel);
     const changes = fillEcForm(page, settings, item);
     await sleep(1500);
     if (page.data.entity.getIsDirty()) await saveEcForm(page, '设备变更单');
@@ -5231,6 +5258,8 @@
               <label>Change Remarks</label><input id="ecRemark" type="text" placeholder="例如 Sunbelt Machine">
               <label>Equipment Usage Status（为空时才填）</label><select id="ecUsage"><option>Usable</option><option>Abnormal</option><option>Delisting</option></select>
               <label>Equipment Address（为空时才填）</label><input id="ecAddress" type="text">
+              <label>Equipment Contact（为空时才填；不填就自动从客户那里找）</label><input id="ecContact" type="text" placeholder="例如 Mark Harvey">
+              <label>Equipment Contact Phone（为空时才填）</label><input id="ecContactPhone" type="text" placeholder="例如 07770 277741">
               <label>Model (Machine Type)（为空时才填）</label><input id="ecModel" type="text">
               <label>Equipment Type（选了就改成这个；不改就选“保持原值”）</label><select id="ecType"><option value="">保持原值（不修改）</option><option value="10">Host</option><option value="20">Second-hand Machine</option><option value="30">Sample Machine</option><option value="40">Legal Machine</option><option value="50">Trial Machine（50）</option><option value="60">Spare Machine</option><option value="70">Rental Machine</option><option value="80">Trial Machine（80）</option></select>
               <label>Warranty Policy Value（质保数值，不改就留空）</label><input id="ecWarrantyValue" type="text" placeholder="例如 1">
@@ -5760,7 +5789,7 @@
         `Equipment Type → ${settings.equipmentType ? ecTypeLabel(settings.equipmentType) : '保持原值'}`,
         `Warranty Policy Value → ${Number.isInteger(settings.warrantyValue) ? settings.warrantyValue : '保持原值'}，Warranty Policy Month → ${Number.isInteger(settings.warrantyMonth) ? settings.warrantyMonth : '保持原值'}`,
         EC_FLAGS.map(([key, , , label]) => `${label} → ${ecFlagSet(settings, key) ? yesNo(settings[key]) : '保持原值'}`).join('，'),
-        `为空时填：Usage = ${settings.usage || '不填'}，Address = ${settings.address || '不填'}，Model = ${settings.model || '不填'}`,
+        `为空时填：Usage = ${settings.usage || '不填'}，Address = ${settings.address || '不填'}，Model = ${settings.model || '不填'}，Contact = ${settings.contact ? `${settings.contact} / ${settings.contactPhone || '电话自动找'}` : '自动从客户那里找'}`,
       ].join('\n');
       if (!confirm(`将为 ${items.length} 台设备新建（或继续未提交的）设备变更单并提交审批：\n\n${summary}\n\n确认继续？`)) return;
       pauseRequested = false;
