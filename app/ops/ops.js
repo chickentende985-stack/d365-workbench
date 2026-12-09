@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.5.0';
+  const VERSION = '2.5.1';
   const ORDER = 'mcs_consultationorder';
   const ORDERS = 'mcs_consultationorders';
   const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -1676,7 +1676,7 @@
     if (t) throw new Error(`“${v}”看不懂，Whitelist / Large Customer 要填 Yes 或 No`);
     return null;
   }
-  const EC_SELECT = 'mcs_name,mcs_changestatus,mcs_source,_mcs_servicedealerid_value,_mcs_dealerid_value,_mcs_personnel_30_value,_mcs_servicemanagerid_value,mcs_currentworkingtime,cr0c0_changeremark,mcs_equipmentusagestatus,mcs_equipmentaddress,mcs_modelmachinetype,mcs_equipmenttype,mcs_warrantypolicyvalue,mcs_warrantypolicymonth,mcs_whitelistcustomer,mcs_largecustomer';
+  const EC_SELECT = 'mcs_name,mcs_changestatus,mcs_source,_mcs_servicedealerid_value,_mcs_dealerid_value,_mcs_personnel_30_value,_mcs_servicemanagerid_value,mcs_currentworkingtime,cr0c0_changeremark,mcs_equipmentusagestatus,mcs_equipmentaddress,mcs_modelmachinetype,mcs_equipmenttype,mcs_warrantypolicyvalue,mcs_warrantypolicymonth,mcs_whitelistcustomer,mcs_largecustomer,mcs_equipmentcontact1,mcs_equipmentcontacttel';
   const containsEveryWord = (field, text) => `(${String(text || '').split(/\s+/).filter(Boolean).map((w) => `contains(${field},'${esc(w)}')`).join(' and ')})`;
   const normText = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -1726,6 +1726,7 @@
       hours: Number(pick('ecHours') ?? 1),
       remark: clean(pick('ecRemark')),
       usage: clean(d.ecUsage || 'Usable'), address: clean(d.ecAddress || 'uk'), model: clean(d.ecModel || 'sy'),
+      contact: clean(pick('ecContact')), contactPhone: clean(pick('ecContactPhone')),
       type: f.ecType ? Number(f.ecType) : null,
       warrantyValue: intOr(f.ecWarrantyValue, 'Warranty Policy Value', 0, 2147483647),
       warrantyMonth: intOr(f.ecWarrantyMonth, 'Warranty Policy Month', 1, 60),
@@ -1801,6 +1802,20 @@
       if (!has(r.mcs_equipmentusagestatus) && /usable|可用/i.test(s.usage)) { payload.mcs_equipmentusagestatus = USAGE_USABLE; ch.push('Equipment Usage Status = Usable'); }
       if (!has(r.mcs_equipmentaddress) && s.address) { payload.mcs_equipmentaddress = s.address; ch.push(`Equipment Address = ${s.address}`); }
       if (!has(r.mcs_modelmachinetype) && s.model) { payload.mcs_modelmachinetype = s.model; ch.push(`Model (Machine Type) = ${s.model}`); }
+      // Equipment Contact / 电话（必填）：空着才填；先用填好的，没填就从设备档案 / 客户以前的订单 / 客户联系人里找
+      if (!has(r.mcs_equipmentcontact1) || !has(r.mcs_equipmentcontacttel)) {
+        let found = s.contact && s.contactPhone ? { name: s.contact, phone: s.contactPhone, source: '填好的' } : null;
+        if (!found) {
+          const eq = (await query('mcs_equipments', 'mcs_equipmentcontact1,mcs_equipmentcontacttel,_mcs_customer_value,_mcs_actualcustomer_value', `mcs_equipmentid eq ${item.equipmentId}`))[0];
+          found = await findCustomerContact({ mcs_consultationorderid: ZERO_GUID }, eq);
+          if (found && s.contact) found.name = s.contact;
+          if (found && s.contactPhone) found.phone = s.contactPhone;
+        }
+        if (!found) throw new Error('Equipment Contact / Equipment Contact Phone 是必填，设备档案和客户那里都没找到联系人；请在设备变更里填上联系人和电话');
+        if (!has(r.mcs_equipmentcontact1)) { payload.mcs_equipmentcontact1 = found.name; ch.push(`Equipment Contact = ${found.name}`); }
+        if (!has(r.mcs_equipmentcontacttel)) { payload.mcs_equipmentcontacttel = found.phone; ch.push(`Equipment Contact Phone = ${found.phone}`); }
+        ctx.log(`联系人用${found.source} ${found.name} / ${found.phone}`);
+      }
       if (s.type && Number(r.mcs_equipmenttype) !== s.type) { payload.mcs_equipmenttype = s.type; ch.push(`Equipment Type = ${EC_TYPES[s.type]}`); }
       if (s.warrantyValue !== null && Number(r.mcs_warrantypolicyvalue) !== s.warrantyValue) { payload.mcs_warrantypolicyvalue = s.warrantyValue; ch.push(`Warranty Policy Value = ${s.warrantyValue}`); }
       if (s.warrantyMonth !== null && Number(r.mcs_warrantypolicymonth) !== s.warrantyMonth) { payload.mcs_warrantypolicymonth = s.warrantyMonth; ch.push(`Warranty Policy Month = ${s.warrantyMonth}`); }

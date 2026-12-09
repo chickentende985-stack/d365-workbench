@@ -29,6 +29,8 @@ COLUMNS = [
     ('warrantyMonth', '质保月数', ['warranty policy month', 'warranty month'], 10, '设备变更用；1～60，不填不改'),
     ('whitelist', 'Whitelist Customer', ['白名单客户', '白名单', 'whitelist'], 12, '设备变更用；Yes / No，不填不改'),
     ('largeCustomer', 'Large Customer', ['大客户', 'large customer'], 12, '设备变更用；Yes / No，不填不改'),
+    ('contact', 'Equipment Contact', ['设备联系人', '联系人', 'equipment contact'], 16, '设备变更用；空着才填，不填就自动从客户那里找'),
+    ('contactPhone', 'Equipment Contact Phone', ['联系人电话', '联系电话', 'equipment contact phone'], 16, '设备变更用'),
     ('note', '备注', ['note', 'notes', 'comment'], 20, '自己看的，工作台不用'),
 ]
 
