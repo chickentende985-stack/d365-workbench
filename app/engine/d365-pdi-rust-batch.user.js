@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         D365 PDI/防锈批量建单与附件上传
 // @namespace    local.sany.d365.batch
-// @version      0.11.2
+// @version      0.11.3
 // @description  按机号打开已有 PDI/防锈订单，自动上传附件、现场完工并提交审核；服务转移模式可创建 PDI；防锈派单模式可把卡在 Created 的防锈单派给指定人员；交机模式可新建或继续完成交机单；设备变更模式可粘贴机号批量新建并提交设备变更单。
 // @author       Local
 // @updateURL    https://gist.githubusercontent.com/chickentende985-stack/34a655254f34696ae299d67386621d95/raw/d365-pdi-rust-batch.user.js
@@ -22,7 +22,7 @@
   const APP_ID = 'd365-pdi-rust-batch';
   // 面板显示的版本号：优先读取脚本管理器提供的 GM_info，取不到时使用此常量。
   // 升级 @version 时同步修改此常量，publish.sh 会检查两者一致。
-  const SCRIPT_VERSION_FALLBACK = '0.11.2';
+  const SCRIPT_VERSION_FALLBACK = '0.11.3';
   const SCRIPT_VERSION = (() => {
     try {
       return typeof GM_info !== 'undefined' && GM_info?.script?.version
@@ -5271,8 +5271,10 @@
             <div id="pasteWrap" hidden>
               <label>机号（每行一个；机号后可空格写工时，不写就用 PDI 里的工时）</label>
               <textarea id="pasteMachines" rows="5" style="width:100%;padding:7px;border:1px solid #afb8c1;border-radius:6px;resize:vertical" placeholder="SYK11001AT5C03785&#10;SYK11008PT5C03162 2.5"></textarea>
-              <label>交机日期（不选就用当天）</label><input id="handoverDate" type="date">
               <div class="row"><button id="pasteBuild">按粘贴的机号生成任务</button></div>
+            </div>
+            <div id="handoverDateWrap" hidden>
+              <label>交机日期（不选就用今天；点“确认并开始”时生效）</label><input id="handoverDate" type="date">
             </div>
             <label id="forceNewWrap" class="check"><input id="forceNew" type="checkbox">测试模式：始终新建订单（仅服务转移）</label>
             <div class="row" id="pickRow"><button id="loadOptions">加载 D365 选项</button><button id="pick">选择待处理文件夹</button></div>
@@ -5376,6 +5378,8 @@
       const shipmentPdi = this.$('orderKind').value === 'pdi-shipment';
       const handoverPdi = !ec && !transfer && !dispatch && this.$('orderKind').value === 'handover-pdi';
       this.$('pasteWrap').hidden = !handoverPdi;
+      // 交机日期：有照片 / 无照片的交机都能选
+      this.$('handoverDateWrap').hidden = !(handoverPdi || (!ec && !transfer && !dispatch && this.$('orderKind').value === 'handover'));
       const shipByNo = transfer && shipmentPdi;
       this.$('shipWrap').hidden = !shipByNo;
       this.$('pickRow').hidden = ec || handoverPdi || shipByNo;
@@ -5396,7 +5400,7 @@
         : handoverPdi
           ? '交机（无照片）：不用选文件夹，粘贴机号后点“按粘贴的机号生成任务”。先确认这台机有 PDI 且 PDI 里有 Service Ticket，没有就跳过；四张照片（铭牌、远照、工时照、其他）和工作小时都从这台机最近的 PDI 里下载/读取，机号后写了工时的用写的；其余步骤和交机一样：交机日期=下面选的日期（不选就今天）、设备位置、出发/到达、Assessment Pass、无需培训、Check Passed、Service Ticket、现场完工（没填联系人就暂停等你填）并提交审核。'
         : this.$('orderKind').value === 'handover'
-          ? '交机：先确认这台机有 PDI 订单且 PDI 里有 Service Ticket，没有就跳过不做；已有交机单是 现场完工/提交审核/已完成 的跳过，其他状态（做到一半的）继续做，没有交机单就新建；然后交机日期=今天、把设备位置设为当前所在位置、出发（Ground transportation）、Assessment Pass、到达（要求填地址就暂停交给你）、无需培训、Check Passed、工作小时、四张照片、从 PDI 拉 Service Ticket、现场完工（没填设备联系人就暂停等你填）并提交审核。'
+          ? '交机：先确认这台机有 PDI 订单且 PDI 里有 Service Ticket，没有就跳过不做；已有交机单是 现场完工/提交审核/已完成 的跳过，其他状态（做到一半的）继续做，没有交机单就新建；然后交机日期=下面选的日期（不选就今天）、把设备位置设为当前所在位置、出发（Ground transportation）、Assessment Pass、到达（要求填地址就暂停交给你）、无需培训、Check Passed、工作小时、四张照片、从 PDI 拉 Service Ticket、现场完工（没填设备联系人就暂停等你填）并提交审核。'
         : dealerPdi
           ? '经销商 PDI 全自动：只打开预验收类型为“代理商入库预验收”的已有 PDI 单。经销商 PDI 没有出发/到达：需要时先接受，然后直接四张照片、Usable/机型/吨位、Check Passed、工作小时、现场完工、Service Ticket 和提交审核。'
         : this.$('orderKind').value === 'pdi'
@@ -5928,7 +5932,7 @@
       run.transferTarget = this.$('transferTarget').value.trim();
       run.dispatchTarget = this.$('dispatchTarget').value.trim();
       run.forceCreateNew = this.$('forceNew').checked;
-      if (run.handoverFromPdi) {
+      if (run.orderKind === 'handover') {
         const dateText = this.$('handoverDate').value;
         const chosen = handoverDateLocal(dateText);
         if (dateText && !chosen) return this.log(`交机日期“${dateText}”格式不对`);
@@ -5978,7 +5982,7 @@
           ? `${run.forceCreateNew ? '直接新建' : '创建或复用'}经销商 PDI（代理商入库预验收）订单，并用 Assign 派单给“${run.dealerAssignee?.name || run.transferTarget}”（经销商 PDI 没有服务转移）`
           : `${run.forceCreateNew ? '直接新建' : '创建或复用'} PDI 订单，并永久转派给“${run.transferTarget}”`)
         : run.orderKind === 'handover'
-          ? `打开或新建交机单（没有 PDI 或 PDI 里没有 Service Ticket 的跳过；已到现场完工/提交审核/已完成的跳过），执行交机日期、接受/出发/到达、Assessment Pass、无需培训、Check Passed、工作小时、四张照片、PDI 的 Service Ticket、现场完工和提交审核${run.handoverFromPdi ? `。交机日期 = ${run.handoverDate || '今天'}；四张照片和工作小时都从这台机的 PDI 里拿（机号后写了工时的用写的）` : ''}`
+          ? `打开或新建交机单（没有 PDI 或 PDI 里没有 Service Ticket 的跳过；已到现场完工/提交审核/已完成的跳过），执行交机日期、接受/出发/到达、Assessment Pass、无需培训、Check Passed、工作小时、四张照片、PDI 的 Service Ticket、现场完工和提交审核。交机日期 = ${run.handoverDate || '今天'}${run.handoverFromPdi ? '；四张照片和工作小时都从这台机的 PDI 里拿（机号后写了工时的用写的）' : ''}`
         : run.chainMode
           ? '按机号依次做：到港 PDI（已有的单，全自动接受/出发/到达/照片/现场完工/Service Ticket/提交审核）→ 防锈（本月做过就跳过，没有就新建）→ 经销商 PDI（只做经销商设备；没有就新建并派给当前账号）。已完成/提交审核的步骤自动跳过，三步共用同一套照片'
         : run.orderKind === 'rust'
