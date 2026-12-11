@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         D365 PDI/防锈批量建单与附件上传
 // @namespace    local.sany.d365.batch
-// @version      0.11.4
+// @version      0.11.5
 // @description  按机号打开已有 PDI/防锈订单，自动上传附件、现场完工并提交审核；服务转移模式可创建 PDI；防锈派单模式可把卡在 Created 的防锈单派给指定人员；交机模式可新建或继续完成交机单；设备变更模式可粘贴机号批量新建并提交设备变更单。
 // @author       Local
 // @updateURL    https://gist.githubusercontent.com/chickentende985-stack/34a655254f34696ae299d67386621d95/raw/d365-pdi-rust-batch.user.js
@@ -22,7 +22,7 @@
   const APP_ID = 'd365-pdi-rust-batch';
   // 面板显示的版本号：优先读取脚本管理器提供的 GM_info，取不到时使用此常量。
   // 升级 @version 时同步修改此常量，publish.sh 会检查两者一致。
-  const SCRIPT_VERSION_FALLBACK = '0.11.4';
+  const SCRIPT_VERSION_FALLBACK = '0.11.5';
   const SCRIPT_VERSION = (() => {
     try {
       return typeof GM_info !== 'undefined' && GM_info?.script?.version
@@ -3941,7 +3941,7 @@
   async function uploadAttachments(run, item) {
     const doc = await openAttachmentTab();
     // 订单上已经有这种类型的照片（比如你自己先传了 Other photos）就不再找、不再传。
-    // 按数量算：同一类型要两张的（比如防锈的两张工时照），订单上够两张才跳过。
+    // 防锈例外：现在大多只拍一张工时照，订单上有一张工时照就够了，不要求两张。
     const onOrder = new Map();
     try {
       for (const f of await listOrderFiles(item.orderId)) {
@@ -3953,7 +3953,8 @@
     for (const rule of photoRulesForRun(run, item)) {
       const code = String(rule.typeCode || '').padStart(3, '0');
       needed.set(code, (needed.get(code) || 0) + 1);
-      if (rule.typeCode && (onOrder.get(code) || 0) >= needed.get(code)) {
+      const need = run.orderKind === 'rust' ? 1 : needed.get(code);
+      if (rule.typeCode && (onOrder.get(code) || 0) >= need) {
         panelLog?.(`${item.machineNo}：订单上已经有“${rule.typeLabels?.[0] || rule.name}”，不用再传`);
         item.uploaded = [...new Set([...(item.uploaded || []), rule.name])];
         saveState(run);
