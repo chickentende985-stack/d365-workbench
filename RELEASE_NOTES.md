@@ -1,5 +1,8 @@
 **下载：** 下面的 `D365Workbench-windows.zip`，解压后双击 `D365Workbench\D365Workbench.exe`。
 
+v0.11.0
+- 交机：没有 PDI、只有防锈单的机也能做了。照片和工时从最近的防锈单拿，设备位置参考防锈单（没有就用这台机其他订单 / 设置里的默认位置），Service Ticket 用交机单自己的 Service Completion 生成
+
 v0.10.1
 - 设备变更：Equipment Contact 和 Equipment Contact Phone 现在是必填。变更单上空着时会自动填：先用你填的；没填就从设备档案、客户以前的订单、客户联系人里找。做单页和 Excel（新列“Equipment Contact”“Equipment Contact Phone”）可以指定
 - 浏览器脚本同步到 0.11.2（设备变更面板多了这两个框）

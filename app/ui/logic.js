@@ -201,7 +201,8 @@ function createLogic(transport) {
 
   function hasPdi(equipmentId) {
     return cached(`pdi:${equipmentId}`, async () => {
-      const filter = `_mcs_equipment_value eq ${equipmentId} and mcs_ordertype eq 2 and statecode eq 0`;
+      // PDI（2）或防锈单（5）都行：只有防锈的机也能交机
+      const filter = `_mcs_equipment_value eq ${equipmentId} and (mcs_ordertype eq 2 or mcs_ordertype eq 5) and statecode eq 0`;
       const data = await get(`mcs_consultationorders?$select=mcs_name&$filter=${encodeURIComponent(filter)}&$top=1`, false);
       return (data.value || []).length > 0;
     });
@@ -315,7 +316,7 @@ function createLogic(transport) {
       if (d.error) errors.push(d.error); else rec.handoverDate = d.value;
       if (eq && !eq.directSale) warns.push('这是经销商设备，交机一般由经销商做');
       if (eq) {
-        try { if (!(await hasPdi(eq.id))) errors.push('这台机没有 PDI 单，没法从 PDI 拿照片和 Service Ticket'); } catch { /* 不影响 */ }
+        try { if (!(await hasPdi(eq.id))) errors.push('这台机没有 PDI 单也没有防锈单，没法拿照片'); } catch { /* 不影响 */ }
       }
     } else if (rec.handoverDate) warns.push('“交机日期”只在交机无照片里用，这行会忽略');
 

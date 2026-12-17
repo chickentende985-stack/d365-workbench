@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.5.1';
+  const VERSION = '2.6.0';
   const ORDER = 'mcs_consultationorder';
   const ORDERS = 'mcs_consultationorders';
   const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -520,25 +520,39 @@
       const eq = await findEquipment(item.machineNo);
       item.equipmentId = guid(eq.mcs_equipmentid);
       const pdis = await ordersOfType(item.equipmentId, TYPE.Arrival);
-      if (!pdis.length) throw new Skip('没有 PDI 订单，不做交机');
+      // 没有 PDI：有防锈单也能做（设备位置参考防锈单；Service Ticket 用交机单自己的 Service Completion 生成）
+      const rusts = pdis.length ? [] : await ordersOfType(item.equipmentId, TYPE.RustProof);
+      if (!pdis.length && !rusts.length) throw new Skip('没有 PDI 订单，也没有防锈单，不做交机');
       const handovers = await ordersOfType(item.equipmentId, TYPE.DeliveryOrder);
       const open = handovers.find((o) => ![ST.CompletionOnSite, ST.InApproval, ST.Completed].includes(Number(o.mcs_status)));
       if (handovers.length && !open) {
         throw new Skip(`交机单 ${handovers[0].mcs_name} 已是 ${fmt(handovers[0], 'mcs_status') || STATUS_TEXT[handovers[0].mcs_status]}`);
       }
-      // 有 Service Ticket 的 PDI 优先；都没有就用已完成的 PDI 现场生成一份
-      let ticketPdi = null;
-      for (const pdi of pdis) {
-        if ((await listFiles(pdi.mcs_consultationorderid)).some(isTicket)) { ticketPdi = pdi; break; }
+      if (pdis.length) {
+        // 有 Service Ticket 的 PDI 优先；都没有就用已完成的 PDI 现场生成一份
+        let ticketPdi = null;
+        for (const pdi of pdis) {
+          if ((await listFiles(pdi.mcs_consultationorderid)).some(isTicket)) { ticketPdi = pdi; break; }
+        }
+        item.generateTicket = !ticketPdi;
+        ticketPdi ||= pdis.find((p) => Number(p.mcs_status) === ST.Completed) || pdis[0];
+        item.pdiOrderId = guid(ticketPdi.mcs_consultationorderid);
+        item.pdiOrderNumber = ticketPdi.mcs_name;
+        item.refLabel = 'PDI';
+        item.ownTicket = false;
+      } else {
+        const ref = rusts.find((r) => Number(r.mcs_status) === ST.Completed) || rusts[0];
+        item.pdiOrderId = guid(ref.mcs_consultationorderid);
+        item.pdiOrderNumber = ref.mcs_name;
+        item.refLabel = '防锈单';
+        item.ownTicket = true;
+        item.generateTicket = false;
+        ctx.log(`没有 PDI，用防锈单 ${ref.mcs_name} 做参考；Service Ticket 到时用交机单自己的 Service Completion 生成`);
       }
-      item.generateTicket = !ticketPdi;
-      ticketPdi ||= pdis.find((p) => Number(p.mcs_status) === ST.Completed) || pdis[0];
-      item.pdiOrderId = guid(ticketPdi.mcs_consultationorderid);
-      item.pdiOrderNumber = ticketPdi.mcs_name;
       if (open) {
         item.orderId = guid(open.mcs_consultationorderid);
         item.orderNumber = open.mcs_name;
-        ctx.log(`用已有的交机单 ${open.mcs_name}（${fmt(open, 'mcs_status')}），PDI ${item.pdiOrderNumber}${item.generateTicket ? '（附件里没有 Service Ticket，到时从它生成）' : ''}`);
+        ctx.log(`用已有的交机单 ${open.mcs_name}（${fmt(open, 'mcs_status')}），${item.refLabel} ${item.pdiOrderNumber}${item.generateTicket ? '（附件里没有 Service Ticket，到时从它生成）' : ''}`);
         return;
       }
       const body = {
@@ -599,7 +613,7 @@
         const addr = clean(pdi.mcs_equipmentlocation || pdi.mcs_engineerdestination);
         if (!has(lat) || !has(lng)) {
           const loc = await fallbackLocation(item, ctx);
-          if (!loc) throw new Pause(`交机单没有设备位置，PDI ${item.pdiOrderNumber} 里也没有。请在交机单上点 Select Equipment Location 选好位置（或在工作台“设置”里填默认设备位置），然后点“继续”`);
+          if (!loc) throw new Pause(`交机单没有设备位置，${item.refLabel || 'PDI'} ${item.pdiOrderNumber} 里也没有。请在交机单上点 Select Equipment Location 选好位置（或在工作台“设置”里填默认设备位置），然后点“继续”`);
           Object.assign(payload, loc.payload);
           ctx.log(`设备位置用${loc.source}：${loc.text}`);
           await patchOrder(item, ctx, payload, '出发（Ground Transportation）');
@@ -607,7 +621,7 @@
           return ctx.log('已出发');
         }
         Object.assign(payload, { mcs_endlatitude: lat, mcs_endlongitude: lng, mcs_engineerdestination: addr, mcs_equipmentlocation: addr });
-        ctx.log(`设备位置用 PDI ${item.pdiOrderNumber} 的位置：${addr || `${lat}, ${lng}`}`);
+        ctx.log(`设备位置用${item.refLabel || 'PDI'} ${item.pdiOrderNumber} 的位置：${addr || `${lat}, ${lng}`}`);
       }
       await patchOrder(item, ctx, payload, '出发（Ground Transportation）');
       await appLog(item, ctx, LOG.setOff);
@@ -685,6 +699,18 @@
       if (have.has(FILE.ticket.type)) return;
       let blob;
       let ext = 'pdf';
+      if (item.ownTicket) {
+        // 没有 PDI：用交机单自己的 Service Completion 生成（和网页上点“生成 PDF”一样）
+        if (ctx.dry) {
+          ctx.log('（不执行）从交机单自己的 Service Completion 生成 Service Ticket 并上传');
+          (item.sim.files ||= []).push(FILE.ticket.type);
+          return;
+        }
+        ctx.log('没有 PDI，从交机单自己的 Service Completion 生成 Service Ticket…');
+        blob = await generateTicketPdf(item.orderId);
+        await uploadFile(item, ctx, blob, FILE.ticket, ext);
+        return ctx.log('已上传 Service Ticket');
+      }
       const t = (await listFiles(item.pdiOrderId)).find(isTicket);
       if (t?.FileUrl) {
         ctx.log(`从 PDI ${item.pdiOrderNumber} 下载 Service Ticket`);
