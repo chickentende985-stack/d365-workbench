@@ -198,6 +198,26 @@ class OpsRunner:
                     self._save()
                     self._spawn()
                 return True
+            if action == 'redo':
+                # 跳过的、出错的：整台从头再做一遍（比如换了有权限的账号、补了 PDI / 照片之后）
+                if self.running():
+                    raise RuntimeError('任务还在跑，先暂停')
+                keep = ('machineNo', 'orderNumberInput', 'kind', 'chain', 'chainLabel', 'folder', 'handoverDate', 'workingHours')
+                n = 0
+                for i, it in enumerate(self.state['items']):
+                    if it.get('stage') in ('skipped', 'failed'):
+                        self.state['items'][i] = dict({k: it[k] for k in keep if k in it}, stage='pending')
+                        n += 1
+                if not n:
+                    raise RuntimeError('没有跳过或出错的机器，不用重做')
+                if self.state.get('kind') in FOLDER_KINDS:
+                    self._refresh_folders()
+                self.state['status'] = 'running'
+                self.state['pauseReason'] = ''
+                self._log('重做没完成的 %d 台（跳过的、出错的从头再做）' % n)
+                self._save()
+                self._spawn()
+                return True
             if action == 'skip':
                 cur = self._current()
                 if cur:

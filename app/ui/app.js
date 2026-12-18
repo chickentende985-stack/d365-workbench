@@ -946,6 +946,10 @@
       if (!confirm('清除这个任务的进度记录？（不会改 D365 里的任何东西）')) return;
       call('engine_control', 'clear').then(() => setTimeout(refreshProgress, 300)).catch((e) => toast(errText(e), true));
     };
+    $('btnRedo').onclick = () => {
+      if (!confirm('把“跳过”和“出错”的机器从头再做一遍？\n（已经完成的不会动；登录的账号就是现在顶部显示的这个）')) return;
+      call('engine_control', 'redo').then(() => setTimeout(refreshProgress, 800)).catch((e) => toast(errText(e), true));
+    };
     for (const [id, action] of [['btnPause', 'pause'], ['btnResume', 'resume'], ['btnSkip', 'skip']]) {
       $(id).onclick = () => call('engine_control', action).then(() => setTimeout(refreshProgress, 800)).catch((e) => toast(errText(e), true));
     }

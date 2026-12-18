@@ -132,6 +132,25 @@ class Tests(unittest.TestCase):
         r.control('clear')
         ops.TEMP_RETRY_DELAYS = (15, 30, 60)
 
+    def test_ops_redo_unfinished(self):
+        from app import ops
+        b = FakeBrowser()
+        b.flaky = 99
+        ops.TEMP_RETRY_DELAYS = (0, 0, 0)
+        r = ops.OpsRunner(b)
+        r.start({'func': 'full|handover-pdi', 'title': 't', 'fields': {'pasteMachines': 'FLAKY\nOK1'}}, dry_run=True)
+        snap = self._wait_ops(r)
+        self.assertEqual([x['stage'] for x in snap['items']], ['failed', 'done'])
+        b.flaky = 0
+        r.control('redo')
+        snap = self._wait_ops(r)
+        self.assertEqual([x['stage'] for x in snap['items']], ['done', 'done'])
+        self.assertIn('重做没完成的 1 台', snap['log'])
+        with self.assertRaises(RuntimeError):
+            r.control('redo')
+        r.control('clear')
+        ops.TEMP_RETRY_DELAYS = (15, 30, 60)
+
     def test_ops_js_cleans_html_errors(self):
         import shutil
         import subprocess
