@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.8.0';
+  const VERSION = '2.8.1';
   const ORDER = 'mcs_consultationorder';
   const ORDERS = 'mcs_consultationorders';
   const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -522,7 +522,11 @@
       const pdis = await ordersOfType(item.equipmentId, TYPE.Arrival);
       // 没有 PDI：有防锈单也能做（设备位置参考防锈单；Service Ticket 用交机单自己的 Service Completion 生成）
       const rusts = pdis.length ? [] : await ordersOfType(item.equipmentId, TYPE.RustProof);
-      if (!pdis.length && !rusts.length) throw new Skip('没有 PDI 订单，也没有防锈单，不做交机');
+      if (!pdis.length && !rusts.length) {
+        // 查不到不一定是没有：经销商名下的单，有的账号没有权限看（比如工程师账号看不到 Sleator 的 PDI）
+        const u = await currentUser().catch(() => null);
+        throw new Skip(`没找到 PDI 订单或防锈单，不做交机（当前账号 ${u?.name || ''} 查不到；如果系统里明明有，多半是这个账号没权限看经销商的单，换有权限的账号再做）`);
+      }
       const handovers = await ordersOfType(item.equipmentId, TYPE.DeliveryOrder);
       const open = handovers.find((o) => ![ST.CompletionOnSite, ST.InApproval, ST.Completed].includes(Number(o.mcs_status)));
       if (handovers.length && !open) {
