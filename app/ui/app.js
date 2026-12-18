@@ -215,7 +215,7 @@
     'transfer|pdi-shipment': '按单号确认是 Shipment PDI → 写 Description → 永久服务转移。这里一行写一个单号。',
     'equipment-change|pdi': '新建（或接着用没提交的）设备变更单 → 写下面这些要改的字段 → 核对 → 提交审批。设备上已经是这些值的跳过。',
   };
-  const qState = { scan: null, checked: new Set(), loaded: false };
+  const qState = { scan: null, checked: new Set(), loaded: false, dates: {} }; // dates：每台机自己的交机日期（空 = 用上面的交机日期）
   function qFunc() { return $('qFunc').value; }
 
   async function quickInit() {
@@ -239,7 +239,8 @@
     show('shipdesc', f === 'transfer|pdi-shipment');
     $('qTargetLabel').textContent = Q_TARGET[f] || '';
     $('qPasteLabel').textContent = f === 'transfer|pdi-shipment' ? '单号（一行一个）'
-      : '机号（一行一台；后面可以空格跟工时，例如 “SY215C12345 120”）';
+      : (f === 'full|handover-pdi' ? '机号（一行一台；后面可以空格跟这台机自己的交机日期，例如 “SY215C12345 2026-12-01”，不写就用右边的交机日期）'
+        : '机号（一行一台；后面可以空格跟工时，例如 “SY215C12345 120”）');
     $('qHint').textContent = Q_HINT[f] || '';
     if (Q_FOLDER.has(f) && !qState.scan) quickScan();
     quickRenderFolder();
@@ -277,13 +278,16 @@
     if (!rows.length) {
       table.innerHTML = `<tr><td class="muted">${Object.keys(scan.machines).length ? '没有匹配的机号' : '这个文件夹下面没有“机台号_机型_吨位_工作时间”子文件夹'}</td></tr>`;
     } else {
-      table.innerHTML = `<thead><tr><th></th><th>机号</th><th>机型</th><th>吨位</th><th>工时</th><th>照片</th><th>说明</th></tr></thead><tbody>${rows.map(([k, m]) => {
+      const ho = qFunc() === 'full|handover';
+      const today = new Date().toISOString().slice(0, 10);
+      table.innerHTML = `<thead><tr><th></th><th>机号</th><th>机型</th><th>吨位</th><th>工时</th><th>照片</th>${ho ? '<th title="不填就用上面的交机日期">交机日期</th>' : ''}<th>说明</th></tr></thead><tbody>${rows.map(([k, m]) => {
         const need = quickNeedKeys(m);
         const lack = need.filter((x) => !m.files.includes(x));
         const note = [lack.length ? `少 ${lack.map((x) => `${x}.jpg`).join('、')}` : '', m.formatOk ? '' : '文件夹名不是“机台号_机型_吨位_工作时间”', m.hours ? '' : '没有工时'].filter(Boolean).join('；');
         const on = qState.checked.has(k);
         return `<tr class="${on ? '' : 'off'}"><td><input type="checkbox" data-qm="${h(k)}" ${on ? 'checked' : ''}></td><td class="mono">${h(k)}</td><td>${h(m.model)}</td><td>${h(m.tonnage)}</td><td>${h(m.hours)}</td>
           <td>${['1', '2', '3', '4', '5'].map((x) => `<span class="ph ${m.files.includes(x) ? 'y' : (need.includes(x) ? 'n' : '')}">${x}</span>`).join('')}</td>
+          ${ho ? `<td><input type="date" class="input input-date" data-qd="${h(k)}" max="${today}" value="${h(qState.dates[k] || '')}" title="不填就用上面的交机日期"></td>` : ''}
           <td class="${lack.length ? 'bad' : 'muted'}">${h(note)}</td></tr>`;
       }).join('')}</tbody>`;
     }
@@ -308,7 +312,14 @@
     let lines;
     if (Q_FOLDER.has(f)) {
       lines = [...qState.checked].filter((k) => qState.scan?.machines?.[k]).sort();
-      fields.pasteMachines = lines.join('\n');
+      // 交机：每台机自己选了交机日期就跟在机号后面（后台按“机号 日期”认）
+      const today = new Date().toISOString().slice(0, 10);
+      if (f === 'full|handover') {
+        for (const k of lines) {
+          if ((qState.dates[k] || '') > today) throw new Error(`${k} 的交机日期 ${qState.dates[k]} 是以后的日子`);
+        }
+      }
+      fields.pasteMachines = lines.map((k) => (f === 'full|handover' && qState.dates[k] ? `${k} ${qState.dates[k]}` : k)).join('\n');
     } else {
       lines = $('qMachines').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
       if (f === 'transfer|pdi-shipment') {
@@ -961,6 +972,8 @@
     $('qAll').onclick = () => { for (const k of Object.keys(qState.scan?.machines || {})) qState.checked.add(k); quickRenderFolder(); };
     $('qNone').onclick = () => { qState.checked.clear(); quickRenderFolder(); };
     $('qFolderTable').addEventListener('change', (ev) => {
+      const d = ev.target.dataset?.qd;
+      if (d) { qState.dates[d] = ev.target.value || ''; return; }
       const k = ev.target.dataset?.qm;
       if (!k) return;
       if (ev.target.checked) qState.checked.add(k); else qState.checked.delete(k);

@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.7.0';
+  const VERSION = '2.8.0';
   const ORDER = 'mcs_consultationorder';
   const ORDERS = 'mcs_consultationorders';
   const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -558,7 +558,7 @@
       const body = {
         'mcs_equipment@odata.bind': `/mcs_equipments(${item.equipmentId})`,
         mcs_ordertype: TYPE.DeliveryOrder,
-        mcs_handoverdate: handoverDateIso(ctx.opts.fields?.handoverDate),
+        mcs_handoverdate: handoverDateIso(item.handoverDate || ctx.opts.fields?.handoverDate),
       };
       if (ctx.dry) {
         ctx.log(`（不执行）新建交机单：${JSON.stringify(body)}`);
@@ -580,7 +580,8 @@
       if (item.sim.newOrder) return ctx.log('（演练：新单，跳过读取字段）');
       const o = await readOrder(item.orderId, 'mcs_consultationorderid,mcs_handoverdate,_mcs_customer_value,mcs_equipmentcontact1,mcs_equipmentcontacttel,mcs_customercontact,mcs_telephone');
       const payload = {};
-      const wanted = handoverDateIso(ctx.opts.fields?.handoverDate);
+      const wanted = handoverDateIso(item.handoverDate || ctx.opts.fields?.handoverDate);
+      if (item.handoverDate) ctx.log(`这台机的交机日期：${item.handoverDate}`);
       if (!sameLocalDay(o.mcs_handoverdate, wanted)) payload.mcs_handoverdate = wanted;
       await fillContact(item, ctx, o, payload);
       if (Object.keys(payload).length) await patchOrder(item, ctx, payload, '写入交机日期 / 联系人');

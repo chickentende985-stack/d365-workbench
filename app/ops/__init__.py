@@ -79,6 +79,10 @@ def parse_items(job, photo_root=''):
             hours = next((p.rstrip('hH') for p in parts[1:] if re.match(r'^\d+(?:\.\d+)?[hH]?$', p)), None)
             if hours is not None:
                 item['workingHours'] = hours
+            # 机号后面跟的日期（2026-12-01）= 这台机自己的交机日期
+            day = next((p for p in parts[1:] if re.match(r'^\d{4}-\d{2}-\d{2}$', p)), None)
+            if day:
+                item['handoverDate'] = day
             items.append(item)
     seen = set()
     unique = []
