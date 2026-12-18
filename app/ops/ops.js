@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.6.0';
+  const VERSION = '2.7.0';
   const ORDER = 'mcs_consultationorder';
   const ORDERS = 'mcs_consultationorders';
   const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -663,7 +663,7 @@
         const src = await findPhotoSource(item, ctx);
         hours = Number(src.info?.hours);
         if (!(hours > 0)) hours = 0.1;
-        ctx.log(`工作小时取${src.label} ${src.number} 的 ${hours}（和拷过去的工时照一致）`);
+        ctx.log(`工作小时取${src.hoursSrc ? `${src.hoursSrc.label} ${src.hoursSrc.number}` : `${src.label} ${src.number}`} 的 ${hours}（和拷过去的工时照一致）`);
       }
       const eq = (await query('mcs_equipments', 'mcs_accumulatedrunningtime,_mcs_personnel_30_value', `mcs_equipmentid eq ${item.equipmentId}`))[0] || {};
       const floor = Number(eq.mcs_accumulatedrunningtime);
@@ -782,9 +782,15 @@
           ctx.log(`${srcLabel} ${srcNo} 里没有“其他照片”，选用它的 ${src.Name}（和铭牌/远照/工时照不重复）`);
         }
       }
+      let fromLabel = `${srcLabel} ${srcNo}`;
+      const hs = item.photoSrc?.hoursSrc;
+      if (!src && spec.type === FILE.hours.type && hs) { // 来源单没有工时照：用挑好的别的单的那张
+        src = (await listFiles(hs.id)).find((f) => f.ID === hs.fileId && f.FileUrl) || null;
+        fromLabel = `${hs.label} ${hs.number}`;
+      }
       if (!src) throw new Error(`${srcLabel} ${srcNo} 里没有“${spec.label}”照片，无法自动${purpose}`);
       const blob = await download(src.FileUrl, `PDI 的“${spec.label}”`);
-      ctx.log(`上传 ${spec.label}（来自 ${srcLabel} ${srcNo} 的 ${src.Name}）`);
+      ctx.log(`上传 ${spec.label}（来自 ${fromLabel} 的 ${src.Name}）`);
       await uploadFile(item, ctx, blob, spec, extOf(src.Name, 'jpg'));
     }
     if (!ctx.dry) rememberCopied(item.orderId);
@@ -1393,15 +1399,19 @@
     const copied = copiedOrders();
     const self = guid(item.orderId);
     const candidates = all.filter((o) => guid(o.mcs_consultationorderid) !== self && !copied.has(guid(o.mcs_consultationorderid))).slice(0, 10);
-    // 每张单的一套照片（铭牌 / 远照 / 工时照各取最新一张）；这一套的时间 = 三张里最早上传的那张
+    // 每张单的一套照片：铭牌、远照必须有；工时照可以没有（经销商在 Dealer Portal 做的 PDI 常常只有铭牌、远照、
+    // 服务单三个 PDF），没有就从别的单借一张工时照。这一套的时间 = 里面最早上传的那张
     const sets = [];
+    const hoursPool = [];
     for (const o of candidates) {
       const files = await listFiles(o.mcs_consultationorderid);
       const newest = (t) => files.filter((f) => fileType(f) === t && f.FileUrl)
         .sort((x, y) => String(y.CreateTime || '').localeCompare(String(x.CreateTime || '')))[0];
-      const set = ['001', '002', '003'].map(newest);
-      if (set.some((f) => !f)) continue;
-      sets.push({ o, nameplate: set[0], far: set[1], other: newest('011'), when: set.map((f) => String(f.CreateTime || '')).sort()[0] });
+      const [nameplate, far, hours] = ['001', '002', '003'].map(newest);
+      if (hours) hoursPool.push({ o, file: hours });
+      if (!nameplate || !far) continue;
+      const isPdf = [nameplate, far].some((f) => /\.pdf$/i.test(String(f.Name || '')));
+      sets.push({ o, nameplate, far, hours, isPdf, other: newest('011'), when: [nameplate, far, hours].filter(Boolean).map((f) => String(f.CreateTime || '')).sort()[0] });
     }
     sets.sort((x, y) => y.when.localeCompare(x.when));
     // 从最新的开始挑：
@@ -1418,6 +1428,11 @@
         ctx.log(`${orderLabel(set.o)} ${set.o.mcs_name} 的照片是从 ${twin.o.mcs_name} 拷过来的，不用它`);
         rememberCopied(set.o.mcs_consultationorderid);
         continue;
+      }
+      if (set.isPdf) { // 经销商系统传的 PDF：读不了上面的字，不检查日期，直接用
+        ctx.log(`${orderLabel(set.o)} ${set.o.mcs_name} 的照片是 PDF（经销商系统传的），不检查照片上的日期`);
+        best = set;
+        break;
       }
       if (ocrOff) { best = set; break; }
       const stamp = await findStamp(set);
@@ -1442,11 +1457,21 @@
       throw new Error(`这台机的订单（${candidates.map((o) => o.mcs_name).join('、') || '无'}）里都没有齐全的铭牌 / 远照 / 工时照`);
     }
     const o = best.o;
-    // 工时要和工时照对得上：优先用照片来源那张单的工时；机型、吨位它没有就从别的单补
+    // 这一套没有工时照：从别的单借最新的一张工时照（工时也跟着那张单走，和照片对得上）
+    let hoursOrder = o;
+    let hoursSrc = null;
+    if (!best.hours) {
+      const h = hoursPool.filter((x) => x.o !== o).sort((x, y) => String(y.file.CreateTime || '').localeCompare(String(x.file.CreateTime || '')))[0];
+      if (!h) throw new Error(`${orderLabel(o)} ${o.mcs_name} 里没有工时照，这台机别的订单里也没有，没法交机；请先补一张工时照`);
+      hoursOrder = h.o;
+      hoursSrc = { id: guid(h.o.mcs_consultationorderid), number: h.o.mcs_name, label: orderLabel(h.o), fileId: h.file.ID };
+      ctx.log(`${orderLabel(o)} ${o.mcs_name} 里没有工时照，工时照用${hoursSrc.label} ${h.o.mcs_name} 的`);
+    }
+    // 工时要和工时照对得上：优先用工时照那张单的工时；机型、吨位它没有就从别的单补
     const firstHas = (f) => [o, ...all].find((x) => has(x[f]))?.[f];
     item.photoSrc = {
-      id: guid(o.mcs_consultationorderid), number: o.mcs_name, label: orderLabel(o), when: best.when.slice(0, 10),
-      info: { model: clean(firstHas('mcs_model')), tonnage: firstHas('mcs_tonnage') ?? '', hours: o.mcs_systemrunningtime ?? firstHas('mcs_systemrunningtime') ?? '' },
+      id: guid(o.mcs_consultationorderid), number: o.mcs_name, label: orderLabel(o), when: best.when.slice(0, 10), hoursSrc,
+      info: { model: clean(firstHas('mcs_model')), tonnage: firstHas('mcs_tonnage') ?? '', hours: hoursOrder.mcs_systemrunningtime ?? firstHas('mcs_systemrunningtime') ?? '' },
     };
     item.srcInfo = item.photoSrc.info; // 填机型、吨位、工时用
     const stampText = best.stamp ? `照片上的时间 ${best.stamp.date || ''}${best.stamp.place ? `，地点 ${best.stamp.place}` : ''}` : `照片上传于 ${item.photoSrc.when}`;
