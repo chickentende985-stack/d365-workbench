@@ -180,13 +180,16 @@
     const status = async () => (item.orderId && !item.dryNew ? Number((await readOrder(item.orderId)).new_status) : ST.Created);
     switch (item.next) {
       case 'resolve': {
-        const eq = await findEquipment(item.sn);
-        if (!eq) throw new Skip('这个账号在 DP 里选不到这台设备（新建交机单时 Equipment Number 查不到），可能要换账号');
-        item.equipmentId = eq.new_equipmentid;
+        // 先看有没有交机单（已经有交机单的设备，新建时的设备查找框里就不再出现了）
         const orders = await handoverOrders(item.sn);
         const done = orders.find((o) => DONE.includes(Number(o.new_status)));
         if (done) throw new Skip(`已经有交机单 ${done.new_name}（${ST_TEXT[done.new_status] || done.new_status}），不用再做`);
         const open = orders[0];
+        if (!open) {
+          const eq = await findEquipment(item.sn);
+          if (!eq) throw new Skip('这个账号在 DP 里选不到这台设备（新建交机单时 Equipment Number 查不到），可能要换账号');
+          item.equipmentId = eq.new_equipmentid;
+        }
         if (open) {
           item.orderId = open.$id || open.new_consultationorderid;
           item.orderNo = open.new_name;
