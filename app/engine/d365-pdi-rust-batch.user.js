@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         D365 PDI/防锈批量建单与附件上传
 // @namespace    local.sany.d365.batch
-// @version      0.11.5
-// @description  按机号打开已有 PDI/防锈订单，自动上传附件、现场完工并提交审核；服务转移模式可创建 PDI；防锈派单模式可把卡在 Created 的防锈单派给指定人员；交机模式可新建或继续完成交机单；设备变更模式可粘贴机号批量新建并提交设备变更单。
+// @version      0.12.0
+// @description  按机号打开已有 PDI/防锈订单（没有到港 PDI 就新建），自动上传附件、现场完工并提交审核；服务转移模式可创建 PDI；防锈派单模式可把卡在 Created 的防锈单派给指定人员；交机模式可新建或继续完成交机单；设备变更模式可粘贴机号批量新建并提交设备变更单。
 // @author       Local
 // @updateURL    https://gist.githubusercontent.com/chickentende985-stack/34a655254f34696ae299d67386621d95/raw/d365-pdi-rust-batch.user.js
 // @downloadURL  https://gist.githubusercontent.com/chickentende985-stack/34a655254f34696ae299d67386621d95/raw/d365-pdi-rust-batch.user.js
@@ -22,7 +22,7 @@
   const APP_ID = 'd365-pdi-rust-batch';
   // 面板显示的版本号：优先读取脚本管理器提供的 GM_info，取不到时使用此常量。
   // 升级 @version 时同步修改此常量，publish.sh 会检查两者一致。
-  const SCRIPT_VERSION_FALLBACK = '0.11.5';
+  const SCRIPT_VERSION_FALLBACK = '0.12.0';
   const SCRIPT_VERSION = (() => {
     try {
       return typeof GM_info !== 'undefined' && GM_info?.script?.version
@@ -1016,7 +1016,10 @@
         existing: true,
       };
     }
-    if (!isTransferMode(run) && run.orderKind !== 'rust' && !(run.chainMode && run.pdiDealer)) {
+    // 到港 PDI：没有就自己新建（和防锈一样，新单从 Created 开始往下做）；经销商 PDI 单做时还是只用已有的
+    const createPdi = run.orderKind === 'pdi' && !run.pdiDealer && !run.pdiShipment;
+    if (createPdi && !isTransferMode(run) && !existing) panelLog?.(`${item.machineNo}：没有到港 PDI，新建一张`);
+    if (!isTransferMode(run) && run.orderKind !== 'rust' && !(run.chainMode && run.pdiDealer) && !createPdi) {
       throw new Error(run.chainMode
         ? `未找到机号“${item.machineNo}”的到港预验收订单。请先在你的账号用“转移/派单 → PDI 创建 → 服务转移”建单并转给这个账号，再继续`
         : `未找到机号“${item.machineNo}”对应的已有且未取消的${kindLabel(run) || config.label}订单`);
@@ -6008,7 +6011,7 @@
           ? '按机号依次做：到港 PDI（已有的单，全自动接受/出发/到达/照片/现场完工/Service Ticket/提交审核）→ 防锈（本月做过就跳过，没有就新建）→ 经销商 PDI（只做经销商设备；没有就新建并派给当前账号）。已完成/提交审核的步骤自动跳过，三步共用同一套照片'
         : run.orderKind === 'rust'
           ? '检查本月防锈订单：现场完工/提交审核/已完成 的跳过，其他状态的打开继续完成，没有的新建；然后填写工作小时、上传照片（文件夹有 5 号照片按 5 张：3、4 为工时照，5 为其他；否则按 4 张）、检查 Usable/机型/吨位/保修期、现场完工并提交审核'
-          : `打开已有且未取消的${run.pdiDealer ? '经销商 PDI（代理商入库预验收）' : ' PDI '}订单，并全自动执行接受、出发、到达、附件、Usable/机型/吨位、工作小时、现场完工、Service Ticket 和提交审核`;
+          : `打开已有且未取消的${run.pdiDealer ? '经销商 PDI（代理商入库预验收）' : ' PDI（没有到港 PDI 就新建一张）'}订单，并全自动执行接受、出发、到达、附件、Usable/机型/吨位、工作小时、现场完工、Service Ticket 和提交审核`;
       if (!confirm(`将为 ${valid.length} 个机号${action}。确认继续？`)) return;
       pauseRequested = false;
       run.status = 'running';
@@ -6103,7 +6106,7 @@
         ? '只处理已创建订单'
         : isTransferMode(run)
         ? (run.forceCreateNew ? '始终新建' : '创建或复用')
-        : run.orderKind === 'rust' ? '按月检查并按需新建' : run.orderKind === 'handover' ? '没有交机单就新建' : '仅打开已有订单';
+        : run.orderKind === 'rust' ? '按月检查并按需新建' : run.orderKind === 'handover' ? '没有交机单就新建' : (run.orderKind === 'pdi' && !run.pdiDealer && !run.pdiShipment) ? '没有到港 PDI 就新建' : '仅打开已有订单';
       const runModeText = isEquipmentChangeMode(run)
         ? `Service Dealer→${run.ecSettings?.dealer?.name || ''}`
         : isRustDispatchMode(run)

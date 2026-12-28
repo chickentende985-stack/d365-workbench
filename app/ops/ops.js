@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.8.1';
+  const VERSION = '2.9.0';
   const ORDER = 'mcs_consultationorder';
   const ORDERS = 'mcs_consultationorders';
   const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -1509,10 +1509,13 @@
           'mcs_equipment@odata.bind': `/mcs_equipments(${item.equipmentId})`, mcs_ordertype: TYPE.Arrival, mcs_preacceptancetypes: PRE_DEALER,
         }, '经销商 PDI');
         item.dealerMode = true;
+      } else if (dealerKind) {
+        throw new Error(`找不到机号 ${item.machineNo} 已有且没取消的${label}订单`);
       } else {
-        throw new Error(item.chain
-          ? `找不到机号 ${item.machineNo} 的到港预验收订单。请先用“PDI转移”建单并转给这个账号，再继续`
-          : `找不到机号 ${item.machineNo} 已有且没取消的${label}订单`);
+        // 到港 PDI：没有就自己新建一张（新单是 Created，接单那一步会先派给自己再接）
+        await createOrder(item, ctx, {
+          'mcs_equipment@odata.bind': `/mcs_equipments(${item.equipmentId})`, mcs_ordertype: TYPE.Arrival, mcs_preacceptancetypes: PRE_ARRIVAL,
+        }, '到港 PDI');
       }
       if (!item.sim.newOrder) {
         const cur = await readOrder(item.orderId, 'mcs_serviceordermode');
